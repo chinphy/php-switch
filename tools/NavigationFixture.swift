@@ -1,7 +1,6 @@
 import Foundation
 
-/// Illustrative versions only. The preview and navigation tests use a backend
-/// without a php-switch script. There is no writable PHP installation behind it.
+/// Illustrative versions only. There is no writable PHP installation behind the preview.
 enum NavigationFixture {
     static let ids = ["8.6.0", "8.5.4", "8.4.18", "8.3.29", "8.2.31", "8.1.34", "8.0.30",
                       "7.4.33", "7.3.33", "7.2.34", "7.1.33", "7.0.33", "5.6.40", "5.5.38"]
@@ -19,8 +18,6 @@ enum NavigationFixture {
         return Inventory(versions: items, selected: selected)
     }
     static var backend: LocalPHP {
-        let local = LocalPHP(home: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
-        precondition(!FileManager.default.fileExists(atPath: local.script.path))
-        return local
+        LocalPHP(home: URL(fileURLWithPath: FileManager.default.currentDirectoryPath), roots: [])
     }
 }

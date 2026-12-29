@@ -53,6 +53,7 @@ final class Model: ObservableObject {
     @Published var packageRoute: PackageRoute?
     @Published var brewSession: BrewSession?
     @Published var resetPrompt = false
+    @Published var terminalSetup = false
     @Published var findRequest = 0
     let backend: LocalPHP
     private let homebrew: Homebrew?
@@ -76,7 +77,7 @@ final class Model: ObservableObject {
         return data.versions.filter { $0.version.lowercased().contains(term) }
     }
     var sheetOpen: Bool {
-        detail != nil || packageRoute != nil || brewSession != nil || resetPrompt || fpmError != nil || portSession != nil
+        detail != nil || packageRoute != nil || brewSession != nil || resetPrompt || terminalSetup || fpmError != nil || portSession != nil
     }
     var filtered: [Module] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -86,7 +87,7 @@ final class Model: ObservableObject {
         }
     }
 
-    /// Viewing a version never invokes php-switch or writes configuration.
+    /// Viewing a version never writes configuration.
     func browse(_ id: String, clearingSearch: Bool = false) {
         guard !sheetOpen, data.version(id) != nil else { return }
         if clearingSearch { versionSearch = "" }
@@ -270,7 +271,8 @@ final class Model: ObservableObject {
             do {
                 try await Task.detached(priority: .userInitiated) { try local.changeDefault(version) }.value
                 data.selected = local.defaultVersion
-                show(version.map { "新终端将使用 PHP " + $0 } ?? "已取消默认版本")
+                data.warnings.removeAll { $0.hasPrefix("原默认版本 ") }
+                show(version.map { "已设为默认 PHP " + $0 + "  ·  首次使用可在「PHP」菜单查看终端设置" } ?? "已取消默认版本")
             } catch {
                 data.selected = local.defaultVersion
                 issue = error.localizedDescription
@@ -304,10 +306,10 @@ final class Model: ObservableObject {
         }
     }
 
-    func copy(_ text: String) {
+    func copy(_ text: String, notice: String? = nil) {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        show("已复制  " + text)
+        let success = NSPasteboard.general.setString(text, forType: .string)
+        show(success ? (notice ?? "已复制  " + text) : "无法写入剪贴板")
     }
 
     func show(_ message: String) {

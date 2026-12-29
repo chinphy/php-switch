@@ -116,7 +116,7 @@ struct VersionSidebar: View {
                     }
                 }.foregroundStyle(Palette.secondary).padding(.horizontal, 17).frame(height: 48).contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .help("查看新终端使用的默认 PHP").disabled(model.data.version(model.data.selected) == nil)
+                .help("查看已保存的默认 PHP").disabled(model.data.version(model.data.selected) == nil)
                 .accessibilityLabel("定位终端默认版本 " + (model.data.selected ?? "跟随 PATH"))
         }
         .foregroundStyle(Palette.ink)
@@ -197,7 +197,8 @@ struct VersionActions: View {
         Divider()
         BrewVersionActions(model: model, runtime: runtime)
         Divider()
-        Button("复制切换命令") { model.copy(runtime.command) }
+        Button("终端设置…") { model.terminalSetup = true }.disabled(model.busy || model.sheetOpen)
+        Button("复制当前终端切换命令") { model.copy(runtime.command, notice: "已复制 PHP \(runtime.version) 切换命令") }
         Button("复制 PHP 路径") { model.copy(runtime.php.path) }
         Divider()
         if let ini = runtime.ini {

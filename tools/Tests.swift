@@ -21,9 +21,8 @@ struct Tests {
         print(try live.info(php82, module: php82.modules["swoole"]!).prefix(110))
         let testURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("test-" + UUID().uuidString)
         let isolated = LocalPHP(home: testURL)
-        try FileManager.default.createDirectory(at: isolated.script.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: testURL, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: testURL) }
-        try FileManager.default.copyItem(at: live.script, to: isolated.script)
         try isolated.changeDefault(php85.id)
         precondition(isolated.defaultVersion == php85.id)
         try isolated.changeDefault(php82.id)

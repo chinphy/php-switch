@@ -40,7 +40,10 @@ struct Runtime: Identifiable {
     var modules: [String: Module]
     var id: String { version }
     var enabled: Int { modules.values.filter(\.loaded).count }
-    var command: String { "php-switch " + version }
+    var command: String {
+        let prefix = LocalPHP.pathPrefix(for: php).replacingOccurrences(of: "'", with: "'\\''")
+        return "export PATH='\(prefix)':\"$PATH\""
+    }
     var swoole: String { modules["swoole"]?.version ?? "未启用" }
     var orderedModules: [Module] {
         let priority = ["swoole", "redis", "swow", "xdebug", "apcu", "zend opcache", "intl", "openssl", "curl", "mbstring", "pdo"]
@@ -55,7 +58,7 @@ struct Runtime: Identifiable {
 
 struct Inventory {
     var versions: [Runtime] = []
-    var selected: String? // Saved php-switch default. Browsing lives in Model.
+    var selected: String? // Saved default. Browsing lives in Model.
     var warnings: [String] = []
     var incomplete = false
 
@@ -66,24 +69,75 @@ struct Inventory {
 
 struct LocalPHP {
     let home: URL
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser) { self.home = home }
-    var script: URL { home.appendingPathComponent(".php-switch/php-switch.sh") }
-    var defaultVersion: String? {
-        let file = home.appendingPathComponent(".php-switch/default")
-        return (try? String(contentsOf: file, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+    private let roots: [URL]
+    private static let systemRoots = ["/opt/homebrew/opt", "/usr/local/opt", "/Applications/MAMP/bin/php"]
+        .map { URL(fileURLWithPath: $0, isDirectory: true) }
+
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, roots: [URL] = systemRoots) {
+        self.home = home
+        self.roots = roots
     }
 
-    // Use the same zsh functions as the user's terminal. No shell interpolation of paths or versions.
-    private func shell(_ command: String, _ args: [String] = []) throws -> String {
-        guard FileManager.default.isReadableFile(atPath: script.path) else {
-            throw LocalError("找不到 ~/.php-switch/php-switch.sh，请确认脚本位置。")
+    private var defaultFile: URL { home.appendingPathComponent(".php-switch/default") }
+    var defaultVersion: String? {
+        guard let info = try? FileManager.default.attributesOfItem(atPath: defaultFile.path),
+              info[.type] as? FileAttributeType == .typeRegular,
+              let size = info[.size] as? NSNumber, size.intValue <= 256,
+              let text = try? String(contentsOf: defaultFile, encoding: .utf8) else { return nil }
+        let version = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return version.isEmpty ? nil : version
+    }
+
+    private static func validVersion(_ version: String) -> Bool {
+        version.range(of: #"\A[0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9.\-]*\z"#, options: .regularExpression) != nil
+    }
+
+    /// Keep the stable opt path, but inspect a keg only once even when old
+    /// Homebrew aliases for other branches point to the very same binary.
+    private func candidates(preferring version: String? = nil) throws -> [URL] {
+        let fm = FileManager.default
+        var binaries = [URL]()
+        var seen = Set<String>()
+        for root in roots {
+            let entries: [URL]
+            do {
+                entries = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            } catch CocoaError.fileReadNoSuchFile { continue }
+            catch { throw LocalError("无法读取 PHP 安装目录 \(root.path)。" + error.localizedDescription) }
+            let installs = entries.filter { $0.lastPathComponent.hasPrefix("php") }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            var preferred: [URL] = []
+            var remaining: [URL] = []
+            for install in installs {
+                let binary = install.appendingPathComponent("bin/php")
+                let resolved = binary.resolvingSymlinksInPath()
+                guard fm.isExecutableFile(atPath: binary.path),
+                      (try? resolved.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                let prefix = resolved.deletingLastPathComponent().deletingLastPathComponent()
+                let rack = prefix.deletingLastPathComponent()
+                let canonical = root.appendingPathComponent(rack.lastPathComponent + "/bin/php")
+                let inCellar = rack.deletingLastPathComponent().lastPathComponent == "Cellar"
+                let hasCanonicalPath = inCellar && rack.lastPathComponent.hasPrefix("php") &&
+                    canonical.resolvingSymlinksInPath().path == resolved.path
+                let url = hasCanonicalPath ? canonical : binary
+                guard !url.path.contains(":"), url.path.rangeOfCharacter(from: .controlCharacters) == nil,
+                      seen.insert(resolved.path).inserted else { continue }
+                // Keg and MAMP folder names are only hints. Preserve root precedence,
+                // then verify PHP_VERSION even when the folder appears to match.
+                let release = prefix.lastPathComponent.split(separator: "_").first.map(String.init)
+                if let version, (inCellar && release == version) || install.lastPathComponent == "php" + version {
+                    preferred.append(url)
+                } else {
+                    remaining.append(url)
+                }
+            }
+            binaries += preferred + remaining
         }
-        let source = "source \"$HOME/.php-switch/php-switch.sh\" || exit 1\n"
-        return try execute("/bin/zsh", ["-f", "-c", source + command, "php-switch"] + args)
+        return binaries
     }
 
     func execute(_ executable: String, _ args: [String], environment: [String: String] = [:],
-                 diagnostics: Bool = false) throws -> String {
+                 diagnostics: Bool = false, timeoutInterval: TimeInterval = 15) throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = args
@@ -97,17 +151,19 @@ struct LocalPHP {
         if diagnostics { process.standardError = output }
         else { process.standardError = FileHandle.nullDevice }
         process.standardInput = FileHandle.nullDevice
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
         try process.run()
         let timeout = DispatchWorkItem {
             if process.isRunning { process.terminate() }
         }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeoutInterval, execute: timeout)
         defer { timeout.cancel() }
         let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        finished.wait()
         let result = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard process.terminationStatus == 0 else {
-            throw LocalError(result.isEmpty ? "无法执行 " + executable + "，请在终端检查 php-switch。" : String(result.prefix(300)))
+            throw LocalError(result.isEmpty ? "无法执行 " + executable + "，退出码 \(process.terminationStatus)。" : String(result.prefix(300)))
         }
         return result
     }
@@ -115,14 +171,12 @@ struct LocalPHP {
     /// A bounded queue keeps full refreshes responsive on machines with many
     /// installations. Each job owns its result. Read it only after the queue drains.
     private final class VersionProbe: Operation, @unchecked Sendable {
-        let version: String
         let binary: URL
         let backend: LocalPHP
         private(set) var result: Result<Runtime, Error>?
 
-        init(_ version: String, directory: String, backend: LocalPHP) {
-            self.version = version
-            self.binary = URL(fileURLWithPath: directory).appendingPathComponent("php")
+        init(_ binary: URL, backend: LocalPHP) {
+            self.binary = binary
             self.backend = backend
         }
 
@@ -132,36 +186,28 @@ struct LocalPHP {
     }
 
     func scan(allowEmpty: Bool = false) throws -> Inventory {
-        // Sourcing the script already ran its discovery function, even without a saved default.
-        let list = try shell(#"""
-        for version in ${(Onk)_PHP_SWITCH_SEEN}; do
-          printf '%s\t%s\n' "$version" "${_PHP_SWITCH_SEEN[$version]}"
-        done
-        """#)
         var inventory = Inventory(selected: defaultVersion)
-        let jobs: [VersionProbe] = list.split(separator: "\n").compactMap { line in
-            let fields = line.split(separator: "\t", maxSplits: 1)
-            guard fields.count == 2, fields[1].first == "/" else { return nil }
-            return VersionProbe(String(fields[0]), directory: String(fields[1]), backend: self)
-        }
+        let jobs = try candidates().map { VersionProbe($0, backend: self) }
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 4
         queue.addOperations(jobs, waitUntilFinished: true)
-        // Preserve php-switch ordering, regardless of which PHP answered first.
+        // Resolve equal versions in root order regardless of probe completion order.
+        var seen = Set<String>()
         for job in jobs {
             do {
-                guard let item = try job.result?.get(), item.version == job.version else {
-                    throw LocalError("PHP 版本已变化，请刷新。")
+                guard let item = try job.result?.get(), Self.validVersion(item.version) else {
+                    throw LocalError("无法识别 PHP 版本号。")
                 }
-                inventory.versions.append(item)
+                if seen.insert(item.version).inserted { inventory.versions.append(item) }
             } catch {
                 inventory.incomplete = true
-                inventory.warnings.append("PHP \(job.version) 检测失败，\(error.localizedDescription)")
+                inventory.warnings.append("\(job.binary.path) 检测失败，\(error.localizedDescription)")
             }
         }
         guard !inventory.versions.isEmpty || (allowEmpty && jobs.isEmpty) else {
-            throw LocalError(inventory.warnings.first ?? "没有检测到可用的 PHP。请在终端运行 php-switch 检查安装。")
+            throw LocalError(inventory.warnings.first ?? "没有检测到可用的 PHP。请检查 Homebrew 或 MAMP 安装。")
         }
+        inventory.versions.sort { $0.version.compare($1.version, options: .numeric) == .orderedDescending }
         let detected = inventory.versions
         for index in detected.indices {
             for (id, module) in detected[index].modules {
@@ -223,11 +269,41 @@ struct LocalPHP {
         return Runtime(version: report.php, php: url, ini: ini, directory: dir, config: config, modules: modules)
     }
 
-    func changeDefault(_ version: String?) throws {
-        if let version, version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9.\-]*$"#, options: .regularExpression) == nil {
-            throw LocalError("PHP 版本号无效。")
+    /// Do not load extensions or user configuration when resolving a terminal default.
+    func binary(for version: String) throws -> URL {
+        guard Self.validVersion(version) else { throw LocalError("PHP 版本号无效。") }
+        for binary in try candidates(preferring: version) {
+            if (try? execute(binary.path, ["-n", "-r", "echo PHP_VERSION;"], timeoutInterval: 2)) == version {
+                return binary
+            }
         }
-        _ = try shell(#"php-switch "$1""#, [version ?? "reset"])
+        throw LocalError("未找到 PHP \(version)，请刷新版本列表。")
+    }
+
+    static func pathPrefix(for php: URL) -> String {
+        let bin = php.deletingLastPathComponent()
+        let sbin = bin.deletingLastPathComponent().appendingPathComponent("sbin")
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: sbin.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            return bin.path + ":" + sbin.path
+        }
+        return bin.path
+    }
+
+    func changeDefault(_ version: String?) throws {
+        let fm = FileManager.default
+        if let version { _ = try binary(for: version) }
+        if let info = try? fm.attributesOfItem(atPath: defaultFile.path),
+           info[.type] as? FileAttributeType != .typeRegular {
+            throw LocalError("~/.php-switch/default 不是普通文件，已保留原内容。")
+        }
+        if let version {
+            try fm.createDirectory(at: defaultFile.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                   attributes: [.posixPermissions: 0o700])
+            try Data((version + "\n").utf8).write(to: defaultFile, options: .atomic)
+        } else if unlink(defaultFile.path) != 0 && errno != ENOENT {
+            throw LocalError("无法清除默认版本，请检查 ~/.php-switch/default 的权限。")
+        }
         guard defaultVersion == version else { throw LocalError("默认版本写入失败，请检查 ~/.php-switch/default 的权限。") }
     }
 

@@ -54,6 +54,7 @@ struct Dashboard: View {
             Text(model.fpmError ?? "")
         }
         .sheet(item: $model.portSession) { session in FPMPortSheet(model: model, session: session) }
+        .sheet(isPresented: $model.terminalSetup) { TerminalSetup(model: model) }
         .sheet(item: $model.brewSession) { session in BrewSheet(model: model, session: session) }
         .sheet(item: $model.packageRoute) { route in PackageSheet(model: model, route: route) }
         .sheet(item: $model.detail) { detail in ModuleDetail(model: model, detail: detail) }
@@ -82,7 +83,7 @@ private struct RuntimeHeader: View {
                             .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Palette.tint)
                             .padding(.horizontal, 8).frame(height: 23)
                             .background(Palette.tint.opacity(0.09), in: Capsule()).fixedSize()
-                            .help("新终端会使用 PHP " + runtime.version)
+                            .help("已配置的终端将使用 PHP " + runtime.version + "。可在「管理」中查看终端设置")
                     } else {
                         Button { model.setDefault(runtime.id) } label: {
                             Text("设为默认").font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.tint)
@@ -90,7 +91,7 @@ private struct RuntimeHeader: View {
                                 .background(Palette.selected, in: RoundedRectangle(cornerRadius: 7))
                                 .contentShape(Rectangle())
                         }.buttonStyle(.plain).disabled(model.busy)
-                            .help("将 PHP " + runtime.version + " 设为新终端的默认版本")
+                            .help("设为默认 PHP。首次使用请在「管理」中查看终端设置")
                             .accessibilityLabel("将 PHP " + runtime.version + " 设为默认")
                     }
                 }

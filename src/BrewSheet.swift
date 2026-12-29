@@ -36,7 +36,7 @@ struct BrewSheet: View {
     private var removalMessage: String {
         var text = "将通过 Homebrew 卸载 \(session.current?.formula.id ?? "")。使用这个版本的项目和脚本可能无法运行。"
         if session.plan?.needsReplacement == true {
-            if let target = session.replacement.target { text += "新终端将使用 PHP \(target)。" }
+            if let target = session.replacement.target { text += "默认版本将更新为 PHP \(target)。" }
             else { text += "将取消终端默认设置。" }
         }
         return text
@@ -116,7 +116,7 @@ struct BrewSheet: View {
 
     private var completionText: String {
         if !session.message.isEmpty { return session.message }
-        let detail = model.data.selected.map { "新终端默认使用 PHP \($0)。" } ?? "新终端将按照 PATH 查找 PHP。"
+        let detail = model.data.selected.map { "已保存的默认版本为 PHP \($0)。" } ?? "新终端将按照 PATH 查找 PHP。"
         if action == .install { return "已选中新版本，可继续管理扩展。" + detail }
         if action == .upgrade { return detail + " 如有常驻 PHP 服务，请按需重启。" }
         return detail

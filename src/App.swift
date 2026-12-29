@@ -30,6 +30,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
+enum Launcher {
+    @MainActor static func main() {
+        // A terminal can ask for its PATH prefix without opening a window,
+        // loading extensions, or starting the service monitor.
+        if CommandLine.arguments.dropFirst().elementsEqual(["--default-path"]) {
+            let local = LocalPHP()
+            if let version = local.defaultVersion, let php = try? local.binary(for: version) {
+                print(LocalPHP.pathPrefix(for: php))
+            }
+            return
+        }
+        PHPSwitchApp.main()
+    }
+}
+
 struct PHPSwitchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = Model()
@@ -82,6 +97,10 @@ struct PHPSwitchApp: App {
                 Button("将当前查看的版本设为默认") {
                     if let id = model.browsingID { model.setDefault(id) }
                 }.disabled(model.busy || model.current == nil || model.browsingID == model.data.selected || model.sheetOpen)
+                Button("终端设置…") { model.terminalSetup = true }
+                    .disabled(model.busy || model.sheetOpen)
+                Button("取消默认版本…") { model.resetPrompt = true }
+                    .disabled(model.busy || model.sheetOpen || model.data.selected == nil)
             }
         }
     }

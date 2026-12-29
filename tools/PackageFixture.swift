@@ -14,7 +14,7 @@ struct PackageFixture {
         let temp = URL(fileURLWithPath: String(cString: tmp), isDirectory: true)
             .appendingPathComponent("PHP Package Tests " + UUID().uuidString)
         root = temp
-        backend = LocalPHP(home: temp)
+        backend = LocalPHP(home: temp, roots: [temp])
         let fm = FileManager.default
         let inventory = try LocalPHP().scan()
         guard let first = inventory.versions.first(where: { $0.id.hasPrefix("8.5.") }),
@@ -24,8 +24,6 @@ struct PackageFixture {
         a = first.id
         b = second.id
         try fm.createDirectory(at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        try fm.createDirectory(at: backend.script.deletingLastPathComponent(), withIntermediateDirectories: true)
-        var script = "typeset -gA _PHP_SWITCH_SEEN\n"
         for runtime in [first, second] {
             let dir = temp.appendingPathComponent(runtime.id)
             let modules = dir.appendingPathComponent("modules")
@@ -55,10 +53,11 @@ struct PackageFixture {
                 try fm.createSymbolicLink(at: dir.appendingPathComponent(tool),
                                           withDestinationURL: runtime.php.deletingLastPathComponent().appendingPathComponent(tool))
             }
-            script += "_PHP_SWITCH_SEEN[\(runtime.id)]=\"$HOME/\(runtime.id)\"\n"
+            let prefix = temp.appendingPathComponent("php@" + runtime.id)
+            try fm.createDirectory(at: prefix, withIntermediateDirectories: false)
+            try fm.createSymbolicLink(at: prefix.appendingPathComponent("bin"), withDestinationURL: dir)
         }
-        try script.write(to: backend.script, atomically: true, encoding: .utf8)
-        try b.write(to: backend.script.deletingLastPathComponent().appendingPathComponent("default"), atomically: true, encoding: .utf8)
+        try backend.changeDefault(b)
         do { try validate(backend.scan()) } catch { cleanup(); throw error }
     }
     func validate(_ inventory: Inventory) throws {

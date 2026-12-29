@@ -11,15 +11,14 @@ struct Fixture {
         defer { free(temp) }
         let home = URL(fileURLWithPath: String(cString: temp), isDirectory: true).appendingPathComponent("PHP switch tests " + UUID().uuidString)
         root = home
-        local = LocalPHP(home: home)
+        local = LocalPHP(home: home, roots: [home])
         let fm = FileManager.default
         let inventory = try LocalPHP().scan()
         guard let a = inventory.versions.first(where: { $0.id.hasPrefix("8.5.") }),
               let b = inventory.versions.first(where: { $0.id.hasPrefix("8.2.") }) else { throw LocalError("需要本机的 PHP 8.5 和 8.2") }
         primary = a.id
         secondary = b.id
-        try fm.createDirectory(at: local.script.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        var script = "typeset -gA _PHP_SWITCH_SEEN\n"
+        try fm.createDirectory(at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         for v in [a, b] {
             let dir = home.appendingPathComponent(v.id)
             let scan = dir.appendingPathComponent("conf.d")
@@ -44,16 +43,11 @@ struct Fixture {
             let binary = dir.appendingPathComponent("php")
             try wrapper.write(to: binary, atomically: true, encoding: .utf8)
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
-            script += "_PHP_SWITCH_SEEN[\(v.id)]=\"$HOME/\(v.id)\"\n"
+            let prefix = home.appendingPathComponent("php@" + v.id)
+            try fm.createDirectory(at: prefix, withIntermediateDirectories: false)
+            try fm.createSymbolicLink(at: prefix.appendingPathComponent("bin"), withDestinationURL: dir)
         }
-        #if UI_TEST
-        let realScript = try String(contentsOf: LocalPHP().script, encoding: .utf8)
-        script = realScript.components(separatedBy: "\nphp-switch _auto ").first! +
-            "\n_php_switch_discover() {\n_PHP_SWITCH_SEEN=()\n" +
-            script.replacingOccurrences(of: "typeset -gA _PHP_SWITCH_SEEN\n", with: "") + "\n}\n_php_switch_discover\n"
-        #endif
-        try script.write(to: local.script, atomically: true, encoding: .utf8)
-        try b.id.write(to: local.script.deletingLastPathComponent().appendingPathComponent("default"), atomically: true, encoding: .utf8)
+        try local.changeDefault(b.id)
         do {
             let state = try local.scan()
             try check(state)
